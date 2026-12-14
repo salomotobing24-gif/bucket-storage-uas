@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
 import './App.css'
 
@@ -7,13 +7,18 @@ function App() {
   const [allFolders, setAllFolders] = useState([])
   const [files, setFiles] = useState([])
   const [active, setActive] = useState(null)
+  const [page, setPage] = useState('dashboard')
   const [search, setSearch] = useState('')
   const [selectedFolder, setSelectedFolder] = useState('')
   const [openedFolder, setOpenedFolder] = useState(null)
   const [uploading, setUploading] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
-  const currentBucket = buckets.find(b => b.id === active)
+  const currentBucket = buckets.find(bucket => bucket.id === active)
+  const currentFolders = allFolders.filter(folder => folder.bucket_id === active)
+  const currentFiles = files.filter(file =>
+    currentFolders.some(folder => folder.id === file.folder_id)
+  )
 
   useEffect(() => {
     fetchBuckets()
@@ -21,9 +26,7 @@ function App() {
 
   async function fetchBuckets() {
     const { data: bucketData, error: bucketError } = await supabase
-      .from('buckets')
-      .select('*')
-      .order('id')
+      .from('buckets').select('*').order('id')
 
     if (bucketError) {
       alert('Gagal mengambil bucket: ' + bucketError.message)
@@ -31,8 +34,7 @@ function App() {
     }
 
     const { data: folderData, error: folderError } = await supabase
-      .from('folders')
-      .select('*')
+      .from('folders').select('*')
 
     if (folderError) {
       alert('Gagal mengambil folder: ' + folderError.message)
@@ -40,9 +42,7 @@ function App() {
     }
 
     const { data: fileData, error: fileError } = await supabase
-      .from('files')
-      .select('*')
-      .order('created_at', { ascending: false })
+      .from('files').select('*').order('created_at', { ascending: false })
 
     if (fileError) {
       alert('Gagal mengambil file: ' + fileError.message)
@@ -53,13 +53,21 @@ function App() {
     setAllFolders(folderData || [])
     setFiles(fileData || [])
 
-    if (bucketData?.length > 0) {
+    if (bucketData?.length) {
       setActive(old =>
-        bucketData.some(b => b.id === old) ? old : bucketData[0].id
+        bucketData.some(bucket => bucket.id === old) ? old : bucketData[0].id
       )
     } else {
       setActive(null)
     }
+  }
+
+  function openBucket(bucket) {
+    setActive(bucket.id)
+    setPage('buckets')
+    setOpenedFolder(null)
+    setSelectedFolder('')
+    setSearch('')
   }
 
   async function uploadFile(event) {
@@ -93,8 +101,8 @@ function App() {
 
     setUploading(true)
 
-    const folder = allFolders.find(
-      f => f.bucket_id === currentBucket.id && f.name === selectedFolder
+    const folder = allFolders.find(item =>
+      item.bucket_id === currentBucket.id && item.name === selectedFolder
     )
 
     if (!folder) {
@@ -107,8 +115,7 @@ function App() {
     const filePath = `${selectedFolder}/${Date.now()}-${file.name}`
 
     const { error: uploadError } = await supabase.storage
-      .from(currentBucket.name)
-      .upload(filePath, file)
+      .from(currentBucket.name).upload(filePath, file)
 
     if (uploadError) {
       alert('Upload gagal: ' + uploadError.message)
@@ -117,15 +124,13 @@ function App() {
       return
     }
 
-    const { error: insertError } = await supabase
-      .from('files')
-      .insert({
-        folder_id: folder.id,
-        name: file.name,
-        storage_path: filePath,
-        file_type: file.type,
-        file_size: file.size
-      })
+    const { error: insertError } = await supabase.from('files').insert({
+      folder_id: folder.id,
+      name: file.name,
+      storage_path: filePath,
+      file_type: file.type,
+      file_size: file.size
+    })
 
     if (insertError) {
       await supabase.storage.from(currentBucket.name).remove([filePath])
@@ -152,11 +157,25 @@ function App() {
       return
     }
 
-    if (newTab) {
-      newTab.location.href = data.signedUrl
-    } else {
-      window.location.href = data.signedUrl
+    if (newTab) newTab.location.href = data.signedUrl
+    else window.location.href = data.signedUrl
+  }
+
+  async function openFileFromDashboard(file, bucket) {
+    const newTab = window.open('', '_blank')
+
+    const { data, error } = await supabase.storage
+      .from(bucket.name)
+      .createSignedUrl(file.storage_path, 60)
+
+    if (error) {
+      if (newTab) newTab.close()
+      alert('File gagal dibuka: ' + error.message)
+      return
     }
+
+    if (newTab) newTab.location.href = data.signedUrl
+    else window.location.href = data.signedUrl
   }
 
   async function deleteFile(file) {
@@ -165,8 +184,7 @@ function App() {
     setDeleting(true)
 
     const { error: storageError } = await supabase.storage
-      .from(currentBucket.name)
-      .remove([file.storage_path])
+      .from(currentBucket.name).remove([file.storage_path])
 
     if (storageError) {
       alert('Gagal menghapus file Storage: ' + storageError.message)
@@ -175,9 +193,7 @@ function App() {
     }
 
     const { error: dbError } = await supabase
-      .from('files')
-      .delete()
-      .eq('id', file.id)
+      .from('files').delete().eq('id', file.id)
 
     if (dbError) {
       alert('Gagal menghapus data file: ' + dbError.message)
@@ -199,32 +215,30 @@ function App() {
     setDeleting(true)
 
     const folderIds = allFolders
-      .filter(f => f.bucket_id === bucket.id)
-      .map(f => f.id)
+      .filter(folder => folder.bucket_id === bucket.id)
+      .map(folder => folder.id)
 
-    const bucketFiles = files.filter(f =>
-      folderIds.includes(f.folder_id)
+    const bucketFiles = files.filter(file =>
+      folderIds.includes(file.folder_id)
     )
 
-    if (bucketFiles.length > 0) {
-      const { error: storageError } = await supabase.storage
+    if (bucketFiles.length) {
+      const { error } = await supabase.storage
         .from(bucket.name)
-        .remove(bucketFiles.map(f => f.storage_path))
+        .remove(bucketFiles.map(file => file.storage_path))
 
-      if (storageError) {
-        alert('Gagal menghapus file Storage: ' + storageError.message)
+      if (error) {
+        alert('Gagal menghapus file Storage: ' + error.message)
         setDeleting(false)
         return
       }
     }
 
-    const { error: dbError } = await supabase
-      .from('buckets')
-      .delete()
-      .eq('id', bucket.id)
+    const { error } = await supabase
+      .from('buckets').delete().eq('id', bucket.id)
 
-    if (dbError) {
-      alert('Gagal menghapus bucket: ' + dbError.message)
+    if (error) {
+      alert('Gagal menghapus bucket: ' + error.message)
       setDeleting(false)
       return
     }
@@ -247,19 +261,11 @@ function App() {
   }
 
   function getFolderName(folderId) {
-    return allFolders.find(f => f.id === folderId)?.name || '-'
+    return allFolders.find(folder => folder.id === folderId)?.name || '-'
   }
 
-  const currentFolders = allFolders.filter(
-    f => f.bucket_id === active
-  )
-
-  const filteredFolders = currentFolders.filter(f =>
-    f.name.toLowerCase().includes(search.toLowerCase())
-  )
-
-  const currentFiles = files.filter(f =>
-    currentFolders.some(folder => folder.id === f.folder_id)
+  const filteredFolders = currentFolders.filter(folder =>
+    folder.name.toLowerCase().includes(search.toLowerCase())
   )
 
   const filteredFiles = currentFiles.filter(file => {
@@ -271,244 +277,500 @@ function App() {
     return nameMatch && folderMatch
   })
 
+  const totalSize = files.reduce(
+    (sum, file) => sum + (Number(file.file_size) || 0), 0
+  )
+
+  const recentFiles = files.slice(0, 5)
+
   return (
-    <div className="app">
+    <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-icon">☁</div>
-          <div>
-            <h2>CloudStore</h2>
-            <span>UNIVERSITY STORAGE</span>
-          </div>
-        </div>
+        <button className="brand" onClick={() => setPage('dashboard')}>
+          <span className="brand-mark">☁</span>
+          <span>
+            <strong>CloudNest</strong>
+            <small>UNIVERSITY STORAGE</small>
+          </span>
+        </button>
 
-        <div className="menu-label">PENYIMPANAN</div>
+        <div className="nav-caption">MENU UTAMA</div>
 
-        <div className="bucket-list">
+        <button
+          className={`nav-link ${page === 'dashboard' ? 'selected' : ''}`}
+          onClick={() => {
+            setPage('dashboard')
+            setOpenedFolder(null)
+            setSearch('')
+          }}
+        >
+          <span>▦</span> Dashboard
+        </button>
+
+        <button
+          className={`nav-link ${page === 'buckets' ? 'selected' : ''}`}
+          onClick={() => {
+            setPage('buckets')
+            setOpenedFolder(null)
+            setSearch('')
+          }}
+        >
+          <span>▤</span> Bucket Storage
+        </button>
+
+        <div className="sidebar-divider" />
+        <div className="nav-caption">DAFTAR BUCKET</div>
+
+        <div className="sidebar-buckets">
           {buckets.map(bucket => (
-            <div
+            <button
               key={bucket.id}
-              style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
+              className={`side-bucket ${
+                page === 'buckets' && active === bucket.id ? 'selected' : ''
+              }`}
+              onClick={() => openBucket(bucket)}
             >
-              <button
-                className={`bucket-item ${active === bucket.id ? 'active' : ''}`}
-                style={{ flex: 1 }}
-                onClick={() => {
-                  setActive(bucket.id)
-                  setSearch('')
-                  setSelectedFolder('')
-                  setOpenedFolder(null)
-                }}
-              >
-                <span>▣</span>
-                {bucket.name}
-              </button>
-
-              <button
-                onClick={() => deleteBucket(bucket)}
-                disabled={deleting}
-                title="Hapus bucket"
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  cursor: 'pointer',
-                  color: '#d9534f',
-                  padding: '8px'
-                }}
-              >
-                🗑
-              </button>
-            </div>
+              <span className="bucket-dot">▦</span>
+              <span className="side-bucket-name">{bucket.name}</span>
+              <span className="side-count">
+                {files.filter(file =>
+                  allFolders.some(folder =>
+                    folder.id === file.folder_id &&
+                    folder.bucket_id === bucket.id
+                  )
+                ).length}
+              </span>
+            </button>
           ))}
         </div>
 
-        <div className="sidebar-bottom">
-          <div className="storage-icon">☁</div>
-          <strong>Cloud Storage</strong>
-          <p>Kelola dokumen akademik dalam satu tempat.</p>
+        <div className="sidebar-footer">
+          <div className="footer-cloud">☁</div>
+          <strong>Ruang dokumen akademik</strong>
+          <p>Simpan dan kelola berkas kampus dengan lebih teratur.</p>
         </div>
       </aside>
 
-      <main className="main">
-        <header className="topbar">
+      <main className="main-area">
+        <header className="top-header">
           <div>
-            <span className="breadcrumb">Cloud Storage / </span>
-            <strong>{currentBucket?.name || 'Pilih Bucket'}</strong>
-            {openedFolder && <span> / {openedFolder.name}</span>}
+            <div className="eyebrow">UNIVERSITY CLOUD PLATFORM</div>
+            <h1>
+              {page === 'dashboard'
+                ? 'Dashboard'
+                : currentBucket?.name || 'Bucket Storage'}
+            </h1>
+          </div>
+
+          <div className="header-status">
+            <span className="status-dot" /> Sistem aktif
           </div>
         </header>
 
-        <section className="content">
-          <div className="welcome">
-            <div>
-              <span className="tag">CLOUD STORAGE SYSTEM</span>
-              <h1>Bucket Storage</h1>
-              <p>Kelola dan organisasikan dokumen akademik dengan mudah.</p>
-            </div>
-            <div className="cloud-art">☁</div>
-          </div>
+        {page === 'dashboard' ? (
+          <section className="page-content">
+            <div className="hero-panel">
+              <div>
+                <span className="hero-kicker">PUSAT PENYIMPANAN DIGITAL</span>
+                <h2>
+                  Semua dokumen akademik,
+                  <br />lebih mudah dikelola.
+                </h2>
+                <p>
+                  Pilih bucket untuk melihat folder dan mengelola dokumen yang tersimpan.
+                </p>
+                <button
+                  className="primary-button"
+                  onClick={() => setPage('buckets')}
+                >
+                  Lihat Bucket <span>→</span>
+                </button>
+              </div>
 
-          <div className="stats">
-            <div className="stat-card">
-              <span>Total Bucket</span>
-              <h2>{buckets.length}</h2>
-              <small>Tempat penyimpanan</small>
-            </div>
-
-            <div className="stat-card">
-              <span>Total Folder</span>
-              <h2>{allFolders.length}</h2>
-              <small>Folder tersedia</small>
-            </div>
-
-            <div className="stat-card">
-              <span>Total File</span>
-              <h2>{files.length}</h2>
-              <small>Dokumen tersimpan</small>
-            </div>
-          </div>
-
-          <div className="section-heading">
-            <div>
-              <h2>Isi Penyimpanan</h2>
-              <p>
-                {openedFolder
-                  ? `Isi folder ${openedFolder.name}`
-                  : 'Kelola folder dan dokumen dalam bucket.'}
-              </p>
+              <div className="hero-graphic">
+                <div className="graphic-cloud">☁</div>
+                <div className="graphic-card card-one">PDF</div>
+                <div className="graphic-card card-two">DOC</div>
+                <div className="graphic-card card-three">XLS</div>
+              </div>
             </div>
 
-            <div className="actions">
-              <input
-                type="text"
-                placeholder="Cari folder atau nama file..."
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-              />
+            <div className="quick-upload">
+  <div className="quick-upload-heading">
+    <div>
+      <span className="section-kicker">UNGGAH DOKUMEN</span>
+      <h2>Quick Upload</h2>
+      <p>Unggah dokumen langsung dari halaman Dashboard.</p>
+    </div>
+    <div className="quick-upload-icon">↑</div>
+  </div>
 
-              <select
-                value={selectedFolder}
-                onChange={e => setSelectedFolder(e.target.value)}
-              >
-                <option value="">Pilih Folder Tujuan</option>
-                {currentBucket?.folders?.map(folder => (
-                  <option key={folder} value={folder}>{folder}</option>
-                ))}
-              </select>
+  <div className="quick-upload-form">
+    <select
+      value={active || ''}
+      onChange={e => {
+        setActive(Number(e.target.value))
+        setSelectedFolder('')
+      }}
+    >
+      <option value="">Pilih Bucket</option>
+      {buckets.map(bucket => (
+        <option key={bucket.id} value={bucket.id}>
+          {bucket.name}
+        </option>
+      ))}
+    </select>
 
-              <label className="upload-button">
-                {uploading ? 'Mengunggah...' : '↑ Unggah File'}
-                <input
-                  type="file"
-                  accept=".pdf,.docx,.xlsx,.jpg,.jpeg"
-                  onChange={uploadFile}
-                  disabled={uploading}
-                  hidden
-                />
-              </label>
+    <select
+      value={selectedFolder}
+      onChange={e => setSelectedFolder(e.target.value)}
+      disabled={!currentBucket}
+    >
+      <option value="">Pilih Folder</option>
+      {currentFolders.map(folder => (
+        <option key={folder.id} value={folder.name}>
+          {folder.name}
+        </option>
+      ))}
+    </select>
+
+    <label className="quick-upload-button">
+      ↑ Pilih File
+      <input
+        type="file"
+        accept=".pdf,.docx,.xlsx,.jpg,.jpeg"
+        onChange={uploadFile}
+        disabled={uploading || !currentBucket || !selectedFolder}
+        hidden
+      />
+    </label>
+  </div>
+
+  <small>Format: PDF, DOCX, XLSX, JPG · Maksimal 10 MB</small>
+</div>
+
+            <div className="overview-grid">
+              <div className="overview-card">
+                <div className="overview-icon purple">▤</div>
+                <span>Total Bucket</span>
+                <strong>{buckets.length}</strong>
+                <small>Wadah penyimpanan</small>
+              </div>
+
+              <div className="overview-card">
+                <div className="overview-icon blue">▦</div>
+                <span>Total Folder</span>
+                <strong>{allFolders.length}</strong>
+                <small>Folder terorganisasi</small>
+              </div>
+
+              <div className="overview-card">
+                <div className="overview-icon green">▧</div>
+                <span>Total File</span>
+                <strong>{files.length}</strong>
+                <small>Dokumen tersimpan</small>
+              </div>
+
+              <div className="overview-card">
+                <div className="overview-icon orange">◫</div>
+                <span>Total Ukuran</span>
+                <strong>{formatFileSize(totalSize)}</strong>
+                <small>Ukuran seluruh dokumen</small>
+              </div>
             </div>
-          </div>
 
-          {openedFolder ? (
-            <div style={{ marginBottom: '20px' }}>
+            <div className="section-title-row">
+              <div>
+                <span className="section-kicker">RUANG PENYIMPANAN</span>
+                <h2>Bucket Anda</h2>
+                <p>Pilih salah satu bucket untuk mulai mengelola dokumen.</p>
+              </div>
+
               <button
+                className="text-button"
+                onClick={() => setPage('buckets')}
+              >
+                Lihat semua →
+              </button>
+            </div>
+
+            <div className="bucket-grid">
+              {buckets.map((bucket, index) => {
+                const folderCount = allFolders.filter(
+                  folder => folder.bucket_id === bucket.id
+                ).length
+
+                const fileCount = files.filter(file =>
+                  allFolders.some(folder =>
+                    folder.id === file.folder_id &&
+                    folder.bucket_id === bucket.id
+                  )
+                ).length
+
+                const descriptions = [
+                  'Penyimpanan data mahasiswa',
+                  'Penyimpanan data dosen',
+                  'Penyimpanan materi perkuliahan',
+                  'Dokumen administrasi',
+                  'Penyimpanan arsip akademik'
+                ]
+
+                return (
+                  <button
+                    className="dashboard-bucket-card"
+                    key={bucket.id}
+                    onClick={() => openBucket(bucket)}
+                  >
+                    <div className={`bucket-card-icon tone-${index % 5}`}>
+                      ▤
+                    </div>
+
+                    <div className="bucket-card-top">
+                      <span className="bucket-type">
+                        BUCKET {String(index + 1).padStart(2, '0')}
+                      </span>
+                      <span className="arrow-circle">↗</span>
+                    </div>
+
+                    <h3>{bucket.name}</h3>
+                    <p>{descriptions[index] || 'Penyimpanan dokumen'}</p>
+
+                    <div className="bucket-card-meta">
+                      <span>{folderCount} folder</span>
+                      <span>{fileCount} file</span>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="section-title-row recent-heading">
+              <div>
+                <span className="section-kicker">AKTIVITAS DOKUMEN</span>
+                <h2>File terbaru</h2>
+                <p>Dokumen yang terakhir ditambahkan ke penyimpanan.</p>
+              </div>
+            </div>
+
+            <div className="recent-list">
+              {recentFiles.length ? (
+                recentFiles.map(file => {
+                  const folder = allFolders.find(
+                    item => item.id === file.folder_id
+                  )
+
+                  const bucket = buckets.find(
+                    item => item.id === folder?.bucket_id
+                  )
+
+                  return (
+                    <div className="recent-row" key={file.id}>
+                      <span className="recent-file-icon">▤</span>
+
+                      <div className="recent-file-name">
+                        <strong>{file.name}</strong>
+                        <small>
+                          {bucket?.name || 'Bucket'} · {folder?.name || 'Folder'}
+                        </small>
+                      </div>
+
+                      <span className="recent-file-size">
+                        {formatFileSize(file.file_size)}
+                      </span>
+
+                      <button
+                        className="small-outline"
+                        onClick={() => {
+                          if (bucket) {
+                            setActive(bucket.id)
+                            setPage('buckets')
+                            setOpenedFolder(folder || null)
+                            openFileFromDashboard(file, bucket)
+                          }
+                        }}
+                      >
+                        Buka
+                      </button>
+                    </div>
+                  )
+                })
+              ) : (
+                <div className="empty-state">
+                  Belum ada dokumen yang tersimpan.
+                </div>
+              )}
+            </div>
+          </section>
+        ) : (
+          <section className="page-content">
+            <div className="bucket-toolbar">
+              <div>
+                <span className="section-kicker">KELOLA DOKUMEN</span>
+                <h2>{currentBucket?.name || 'Pilih bucket'}</h2>
+                <p>
+                  {currentBucket
+                    ? `${currentFolders.length} folder · ${currentFiles.length} file`
+                    : 'Pilih bucket dari menu di sebelah kiri.'}
+                </p>
+              </div>
+
+              <div className="toolbar-actions">
+                <input
+                  className="search-input"
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  placeholder="Cari folder atau nama file..."
+                />
+
+                <select
+                  className="folder-select"
+                  value={selectedFolder}
+                  onChange={event => setSelectedFolder(event.target.value)}
+                >
+                  <option value="">Pilih Folder Tujuan</option>
+                  {currentFolders.map(folder => (
+                    <option key={folder.id} value={folder.name}>
+                      {folder.name}
+                    </option>
+                  ))}
+                </select>
+
+                <label className="primary-button upload-control">
+                  {uploading ? 'Mengunggah...' : '↑ Unggah File'}
+                  <input
+                    type="file"
+                    accept=".pdf,.docx,.xlsx,.jpg,.jpeg"
+                    onChange={uploadFile}
+                    disabled={uploading}
+                    hidden
+                  />
+                </label>
+              </div>
+            </div>
+
+            {openedFolder && (
+              <button
+                className="back-button"
                 onClick={() => {
                   setOpenedFolder(null)
                   setSearch('')
                 }}
-                style={{
-                  padding: '10px 18px',
-                  border: 'none',
-                  borderRadius: '8px',
-                  background: '#168b75',
-                  color: 'white',
-                  cursor: 'pointer'
-                }}
               >
-                ← Kembali ke Semua Folder
+                ← Kembali ke semua folder
               </button>
-            </div>
-          ) : (
-            <div className="folder-container">
-              {filteredFolders.map(folder => (
-                <div
-                  className="folder-card"
-                  key={folder.id}
-                  onClick={() => {
-                    setOpenedFolder(folder)
-                    setSearch('')
-                  }}
-                  style={{ cursor: 'pointer' }}
-                  title="Klik untuk membuka folder"
-                >
-                  <div className="folder-icon">📁</div>
-                  <strong>{folder.name}</strong>
-                  <span>Folder</span>
+            )}
+
+            {!openedFolder && (
+              <>
+                <div className="section-title-row compact">
+                  <div>
+                    <h2>Folder</h2>
+                    <p>Pilih folder untuk melihat dokumen di dalamnya.</p>
+                  </div>
                 </div>
-              ))}
+
+                <div className="folder-grid">
+                  {filteredFolders.map(folder => {
+                    const count = currentFiles.filter(
+                      file => file.folder_id === folder.id
+                    ).length
+
+                    return (
+                      <button
+                        className="folder-tile"
+                        key={folder.id}
+                        onClick={() => setOpenedFolder(folder)}
+                      >
+                        <span className="folder-symbol">📁</span>
+                        <span className="folder-tile-name">{folder.name}</span>
+                        <small>{count} file</small>
+                        <span className="folder-arrow">→</span>
+                      </button>
+                    )
+                  })}
+
+                  {!filteredFolders.length && (
+                    <div className="empty-state">Folder tidak ditemukan.</div>
+                  )}
+                </div>
+              </>
+            )}
+
+            <div className="section-title-row compact file-title">
+              <div>
+                <h2>
+                  {openedFolder
+                    ? `File dalam ${openedFolder.name}`
+                    : 'Semua file dalam bucket'}
+                </h2>
+                <p>Dokumen yang tersimpan di bucket ini.</p>
+              </div>
             </div>
-          )}
 
-          <div className="file-section">
-            <h2>Daftar File</h2>
-            <p>
-              {openedFolder
-                ? `Dokumen dalam folder ${openedFolder.name}.`
-                : 'Dokumen yang tersimpan dalam bucket ini.'}
-            </p>
+            <div className="file-table">
+              <div className="file-table-head">
+                <span>NAMA FILE</span>
+                <span>FOLDER</span>
+                <span>UKURAN</span>
+                <span>AKSI</span>
+              </div>
 
-            {filteredFiles.length > 0 ? (
-              <div className="file-list">
-                {filteredFiles.map(file => (
-                  <div className="file-item" key={file.id}>
-                    <div
-                      className="file-icon"
+              {filteredFiles.map(file => (
+                <div className="file-table-row" key={file.id}>
+                  <button
+                    className="file-name-button"
+                    onClick={() => openFile(file)}
+                  >
+                    <span className="file-symbol">▤</span>
+                    <span>{file.name}</span>
+                  </button>
+
+                  <span className="muted-cell">
+                    {getFolderName(file.folder_id)}
+                  </span>
+
+                  <span className="muted-cell">
+                    {formatFileSize(file.file_size)}
+                  </span>
+
+                  <div className="row-actions">
+                    <button
+                      className="small-outline"
                       onClick={() => openFile(file)}
-                      style={{ cursor: 'pointer' }}
                     >
-                      📄
-                    </div>
-
-                    <div
-                      className="file-info"
-                      onClick={() => openFile(file)}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      <strong>{file.name}</strong>
-                      <span>Folder: {getFolderName(file.folder_id)}</span>
-                    </div>
-
-                    <span className="file-size">
-                      {formatFileSize(file.file_size)}
-                    </span>
+                      Buka
+                    </button>
 
                     <button
+                      className="delete-button"
                       onClick={() => deleteFile(file)}
                       disabled={deleting}
                       title="Hapus file"
-                      style={{
-                        border: 'none',
-                        background: '#fff0f0',
-                        color: '#d9534f',
-                        padding: '9px 12px',
-                        borderRadius: '8px',
-                        cursor: 'pointer'
-                      }}
                     >
-                      🗑
+                      ⌫
                     </button>
                   </div>
-                ))}
-              </div>
-            ) : (
-              <div className="empty">
-                <div>📂</div>
-                <h3>File tidak ditemukan</h3>
-                <p>Belum ada file yang sesuai dengan pencarian.</p>
-              </div>
+                </div>
+              ))}
+
+              {!filteredFiles.length && (
+                <div className="empty-state">
+                  File tidak ditemukan. Coba kata kunci lain atau pilih folder yang berbeda.
+                </div>
+              )}
+            </div>
+
+            {currentBucket && (
+              <button
+                className="delete-bucket-link"
+                onClick={() => deleteBucket(currentBucket)}
+                disabled={deleting}
+              >
+                Hapus bucket ini
+              </button>
             )}
-          </div>
-        </section>
+          </section>
+        )}
       </main>
     </div>
   )
