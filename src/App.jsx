@@ -9,7 +9,9 @@ function App() {
   const [active, setActive] = useState(null)
   const [search, setSearch] = useState('')
   const [selectedFolder, setSelectedFolder] = useState('')
+  const [openedFolder, setOpenedFolder] = useState(null)
   const [uploading, setUploading] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   const currentBucket = buckets.find(b => b.id === active)
 
@@ -43,29 +45,25 @@ function App() {
       .order('created_at', { ascending: false })
 
     if (fileError) {
-      alert('Gagal mengambil data file: ' + fileError.message)
+      alert('Gagal mengambil file: ' + fileError.message)
       return
     }
 
-    const formattedBuckets = bucketData.map(bucket => ({
-      ...bucket,
-      folders: folderData
-        .filter(folder => folder.bucket_id === bucket.id)
-        .map(folder => folder.name)
-    }))
-
-    setBuckets(formattedBuckets)
-    setAllFolders(folderData)
+    setBuckets(bucketData || [])
+    setAllFolders(folderData || [])
     setFiles(fileData || [])
 
-    if (formattedBuckets.length > 0) {
-      setActive(current => current || formattedBuckets[0].id)
+    if (bucketData?.length > 0) {
+      setActive(old =>
+        bucketData.some(b => b.id === old) ? old : bucketData[0].id
+      )
+    } else {
+      setActive(null)
     }
   }
 
   async function uploadFile(event) {
     const file = event.target.files[0]
-
     if (!file || !currentBucket) return
 
     if (!selectedFolder) {
@@ -95,6 +93,17 @@ function App() {
 
     setUploading(true)
 
+    const folder = allFolders.find(
+      f => f.bucket_id === currentBucket.id && f.name === selectedFolder
+    )
+
+    if (!folder) {
+      alert('Folder tidak ditemukan.')
+      setUploading(false)
+      event.target.value = ''
+      return
+    }
+
     const filePath = `${selectedFolder}/${Date.now()}-${file.name}`
 
     const { error: uploadError } = await supabase.storage
@@ -103,19 +112,6 @@ function App() {
 
     if (uploadError) {
       alert('Upload gagal: ' + uploadError.message)
-      setUploading(false)
-      event.target.value = ''
-      return
-    }
-
-    const folder = allFolders.find(
-      item =>
-        item.bucket_id === currentBucket.id &&
-        item.name === selectedFolder
-    )
-
-    if (!folder) {
-      alert('Folder tidak ditemukan di database.')
       setUploading(false)
       event.target.value = ''
       return
@@ -132,6 +128,7 @@ function App() {
       })
 
     if (insertError) {
+      await supabase.storage.from(currentBucket.name).remove([filePath])
       alert('Gagal menyimpan data file: ' + insertError.message)
     } else {
       alert('File berhasil diunggah!')
@@ -142,21 +139,104 @@ function App() {
     event.target.value = ''
   }
 
-  const currentFolderIds = allFolders
-    .filter(folder => folder.bucket_id === active)
-    .map(folder => folder.id)
+  async function openFile(file) {
+    const newTab = window.open('', '_blank')
 
-  const currentFiles = files.filter(file =>
-    currentFolderIds.includes(file.folder_id)
-  )
+    const { data, error } = await supabase.storage
+      .from(currentBucket.name)
+      .createSignedUrl(file.storage_path, 60)
 
-  const filteredFolders = currentBucket?.folders.filter(folder =>
-    folder.toLowerCase().includes(search.toLowerCase())
-  ) || []
+    if (error) {
+      if (newTab) newTab.close()
+      alert('File gagal dibuka: ' + error.message)
+      return
+    }
 
-  const filteredFiles = currentFiles.filter(file =>
-    file.name.toLowerCase().includes(search.toLowerCase())
-  )
+    if (newTab) {
+      newTab.location.href = data.signedUrl
+    } else {
+      window.location.href = data.signedUrl
+    }
+  }
+
+  async function deleteFile(file) {
+    if (!window.confirm(`Yakin ingin menghapus "${file.name}"?`)) return
+
+    setDeleting(true)
+
+    const { error: storageError } = await supabase.storage
+      .from(currentBucket.name)
+      .remove([file.storage_path])
+
+    if (storageError) {
+      alert('Gagal menghapus file Storage: ' + storageError.message)
+      setDeleting(false)
+      return
+    }
+
+    const { error: dbError } = await supabase
+      .from('files')
+      .delete()
+      .eq('id', file.id)
+
+    if (dbError) {
+      alert('Gagal menghapus data file: ' + dbError.message)
+    } else {
+      alert('File berhasil dihapus.')
+      await fetchBuckets()
+    }
+
+    setDeleting(false)
+  }
+
+  async function deleteBucket(bucket) {
+    const confirmed = window.confirm(
+      `PERINGATAN!\n\nHapus ${bucket.name} beserta seluruh file dan folder di dalamnya?`
+    )
+
+    if (!confirmed) return
+
+    setDeleting(true)
+
+    const folderIds = allFolders
+      .filter(f => f.bucket_id === bucket.id)
+      .map(f => f.id)
+
+    const bucketFiles = files.filter(f =>
+      folderIds.includes(f.folder_id)
+    )
+
+    if (bucketFiles.length > 0) {
+      const { error: storageError } = await supabase.storage
+        .from(bucket.name)
+        .remove(bucketFiles.map(f => f.storage_path))
+
+      if (storageError) {
+        alert('Gagal menghapus file Storage: ' + storageError.message)
+        setDeleting(false)
+        return
+      }
+    }
+
+    const { error: dbError } = await supabase
+      .from('buckets')
+      .delete()
+      .eq('id', bucket.id)
+
+    if (dbError) {
+      alert('Gagal menghapus bucket: ' + dbError.message)
+      setDeleting(false)
+      return
+    }
+
+    alert('Bucket dan data di dalamnya berhasil dihapus. Wadah Storage kosong masih tersimpan di Supabase.')
+
+    setOpenedFolder(null)
+    setSearch('')
+    setSelectedFolder('')
+    await fetchBuckets()
+    setDeleting(false)
+  }
 
   function formatFileSize(size) {
     if (!size) return '0 KB'
@@ -167,8 +247,29 @@ function App() {
   }
 
   function getFolderName(folderId) {
-    return allFolders.find(folder => folder.id === folderId)?.name || '-'
+    return allFolders.find(f => f.id === folderId)?.name || '-'
   }
+
+  const currentFolders = allFolders.filter(
+    f => f.bucket_id === active
+  )
+
+  const filteredFolders = currentFolders.filter(f =>
+    f.name.toLowerCase().includes(search.toLowerCase())
+  )
+
+  const currentFiles = files.filter(f =>
+    currentFolders.some(folder => folder.id === f.folder_id)
+  )
+
+  const filteredFiles = currentFiles.filter(file => {
+    const nameMatch = file.name.toLowerCase().includes(search.toLowerCase())
+    const folderMatch = openedFolder
+      ? file.folder_id === openedFolder.id
+      : true
+
+    return nameMatch && folderMatch
+  })
 
   return (
     <div className="app">
@@ -185,18 +286,39 @@ function App() {
 
         <div className="bucket-list">
           {buckets.map(bucket => (
-            <button
+            <div
               key={bucket.id}
-              className={`bucket-item ${active === bucket.id ? 'active' : ''}`}
-              onClick={() => {
-                setActive(bucket.id)
-                setSearch('')
-                setSelectedFolder('')
-              }}
+              style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
             >
-              <span>▣</span>
-              {bucket.name}
-            </button>
+              <button
+                className={`bucket-item ${active === bucket.id ? 'active' : ''}`}
+                style={{ flex: 1 }}
+                onClick={() => {
+                  setActive(bucket.id)
+                  setSearch('')
+                  setSelectedFolder('')
+                  setOpenedFolder(null)
+                }}
+              >
+                <span>▣</span>
+                {bucket.name}
+              </button>
+
+              <button
+                onClick={() => deleteBucket(bucket)}
+                disabled={deleting}
+                title="Hapus bucket"
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  cursor: 'pointer',
+                  color: '#d9534f',
+                  padding: '8px'
+                }}
+              >
+                🗑
+              </button>
+            </div>
           ))}
         </div>
 
@@ -212,6 +334,7 @@ function App() {
           <div>
             <span className="breadcrumb">Cloud Storage / </span>
             <strong>{currentBucket?.name || 'Pilih Bucket'}</strong>
+            {openedFolder && <span> / {openedFolder.name}</span>}
           </div>
         </header>
 
@@ -248,7 +371,11 @@ function App() {
           <div className="section-heading">
             <div>
               <h2>Isi Penyimpanan</h2>
-              <p>Kelola folder dan dokumen dalam bucket.</p>
+              <p>
+                {openedFolder
+                  ? `Isi folder ${openedFolder.name}`
+                  : 'Kelola folder dan dokumen dalam bucket.'}
+              </p>
             </div>
 
             <div className="actions">
@@ -264,10 +391,8 @@ function App() {
                 onChange={e => setSelectedFolder(e.target.value)}
               >
                 <option value="">Pilih Folder Tujuan</option>
-                {currentBucket?.folders.map(folder => (
-                  <option key={folder} value={folder}>
-                    {folder}
-                  </option>
+                {currentBucket?.folders?.map(folder => (
+                  <option key={folder} value={folder}>{folder}</option>
                 ))}
               </select>
 
@@ -284,24 +409,40 @@ function App() {
             </div>
           </div>
 
-          {!search && (
-            <div className="folder-container">
-              {filteredFolders.map(folder => (
-                <div className="folder-card" key={folder}>
-                  <div className="folder-icon">📁</div>
-                  <strong>{folder}</strong>
-                  <span>Folder</span>
-                </div>
-              ))}
+          {openedFolder ? (
+            <div style={{ marginBottom: '20px' }}>
+              <button
+                onClick={() => {
+                  setOpenedFolder(null)
+                  setSearch('')
+                }}
+                style={{
+                  padding: '10px 18px',
+                  border: 'none',
+                  borderRadius: '8px',
+                  background: '#168b75',
+                  color: 'white',
+                  cursor: 'pointer'
+                }}
+              >
+                ← Kembali ke Semua Folder
+              </button>
             </div>
-          )}
-
-          {search && filteredFolders.length > 0 && (
+          ) : (
             <div className="folder-container">
               {filteredFolders.map(folder => (
-                <div className="folder-card" key={folder}>
+                <div
+                  className="folder-card"
+                  key={folder.id}
+                  onClick={() => {
+                    setOpenedFolder(folder)
+                    setSearch('')
+                  }}
+                  style={{ cursor: 'pointer' }}
+                  title="Klik untuk membuka folder"
+                >
                   <div className="folder-icon">📁</div>
-                  <strong>{folder}</strong>
+                  <strong>{folder.name}</strong>
                   <span>Folder</span>
                 </div>
               ))}
@@ -310,24 +451,52 @@ function App() {
 
           <div className="file-section">
             <h2>Daftar File</h2>
-            <p>Dokumen yang tersimpan dalam bucket ini.</p>
+            <p>
+              {openedFolder
+                ? `Dokumen dalam folder ${openedFolder.name}.`
+                : 'Dokumen yang tersimpan dalam bucket ini.'}
+            </p>
 
             {filteredFiles.length > 0 ? (
               <div className="file-list">
                 {filteredFiles.map(file => (
                   <div className="file-item" key={file.id}>
-                    <div className="file-icon">📄</div>
+                    <div
+                      className="file-icon"
+                      onClick={() => openFile(file)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      📄
+                    </div>
 
-                    <div className="file-info">
+                    <div
+                      className="file-info"
+                      onClick={() => openFile(file)}
+                      style={{ cursor: 'pointer' }}
+                    >
                       <strong>{file.name}</strong>
-                      <span>
-                        Folder: {getFolderName(file.folder_id)}
-                      </span>
+                      <span>Folder: {getFolderName(file.folder_id)}</span>
                     </div>
 
                     <span className="file-size">
                       {formatFileSize(file.file_size)}
                     </span>
+
+                    <button
+                      onClick={() => deleteFile(file)}
+                      disabled={deleting}
+                      title="Hapus file"
+                      style={{
+                        border: 'none',
+                        background: '#fff0f0',
+                        color: '#d9534f',
+                        padding: '9px 12px',
+                        borderRadius: '8px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      🗑
+                    </button>
                   </div>
                 ))}
               </div>
